@@ -1,0 +1,234 @@
+name: Compilar binarios de release
+
+# Se dispara automáticamente al publicar una release (por ejemplo, desde la
+# interfaz de GitHub) y también lo lanza publish-release.yml tras fusionar la
+# PR de release. Los binarios se suben directamente a la release.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag de la release que se va a compilar (ej. v26.12.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-build-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux (AppImage)
+            os: ubuntu-24.04
+          - name: Windows (zip)
+            os: windows-2022
+          - name: macOS (dmg)
+            os: macos-15
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Comprobar el tag
+        shell: bash
+        run: |
+          if [[ -z "${TAG}" ]]; then
+            echo "::error::No se recibió el tag de la release."
+            exit 1
+          fi
+          echo "Compilando ${TAG}"
+
+      - name: Descargar el código del tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          fetch-depth: 0
+
+      - name: Instalar Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.12.1"
+          modules: "qtmultimedia"
+          cache: true
+
+      # ------------------------------------------------------------------
+      # Linux
+      # ------------------------------------------------------------------
+      - name: Dependencias (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build \
+            libgl1-mesa-dev \
+            libegl1 \
+            libxkbcommon-dev \
+            libxkbcommon-x11-0 \
+            libxcb-cursor0 \
+            libxcb-icccm4 \
+            libxcb-image0 \
+            libxcb-keysyms1 \
+            libxcb-render-util0 \
+            libxcb-shape0 \
+            libxcb-xinerama0 \
+            libpulse-dev \
+            libasound2-dev
+
+      - name: Compilar y empaquetar (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build build
+
+          # Instala en AppDir con la disposición de un AppImage:
+          #   AppDir/usr/bin/qspanishtv
+          #   AppDir/usr/lib/qspanishtv/plugins/*.so
+          DESTDIR="$PWD/AppDir" cmake --install build
+
+          wget -q \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage \
+            -O linuxdeploy
+          wget -q \
+            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage \
+            -O linuxdeploy-plugin-qt
+          chmod +x linuxdeploy linuxdeploy-plugin-qt
+
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          export PATH="$PWD:$PATH"
+          export QMAKE="${QT_ROOT_DIR}/bin/qmake"
+
+          # Las bibliotecas del sistema de Ubuntu 24.04 usan secciones
+          # .relr.dyn que el «strip» incluido en linuxdeploy no entiende. Sin
+          # strip el AppImage pesa algo más, pero se genera de forma fiable.
+          export NO_STRIP=1
+
+          ./linuxdeploy \
+            --appdir AppDir \
+            --executable AppDir/usr/bin/qspanishtv \
+            --desktop-file AppDir/usr/share/applications/qspanishtv.desktop \
+            --icon-file AppDir/usr/share/icons/hicolor/scalable/apps/qspanishtv.svg \
+            --plugin qt \
+            --output appimage
+
+          appimage="$(find . -maxdepth 1 -name '*.AppImage' -print -quit)"
+          mv "$appimage" "qspanishtv-${TAG}-linux-x86_64.AppImage"
+
+      - name: Subir binario (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          gh release upload "$TAG" \
+            "qspanishtv-${TAG}-linux-x86_64.AppImage" \
+            --clobber
+
+      # ------------------------------------------------------------------
+      # Windows
+      # ------------------------------------------------------------------
+      - name: Compilar y empaquetar (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          cmake --build build --config Release
+          cmake --install build --config Release --prefix dist
+
+          windeployqt --release --compiler-runtime --no-translations `
+            dist/bin/qspanishtv.exe
+
+          Compress-Archive -Path "dist/bin/*" `
+            -DestinationPath "qspanishtv-$env:TAG-windows-x64.zip" -Force
+
+      - name: Subir binario (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          gh release upload "$TAG" \
+            "qspanishtv-${TAG}-windows-x64.zip" \
+            --clobber
+
+      # ------------------------------------------------------------------
+      # macOS
+      # ------------------------------------------------------------------
+      - name: Detectar arquitecturas de Qt (macOS)
+        if: runner.os == 'macOS'
+        id: macos
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          qt_core="$(find "$QT_ROOT_DIR" -path '*QtCore.framework/QtCore' -print -quit)"
+          archs="$(lipo -archs "$qt_core")"
+          echo "QtCore: ${qt_core}"
+          echo "Arquitecturas de Qt: ${archs}"
+
+          if [[ "$archs" == *arm64* && "$archs" == *x86_64* ]]; then
+            osx_architectures="arm64;x86_64"
+            suffix="macos-universal"
+          elif [[ "$archs" == *arm64* ]]; then
+            osx_architectures="arm64"
+            suffix="macos-arm64"
+          else
+            osx_architectures="x86_64"
+            suffix="macos-x86_64"
+          fi
+
+          echo "archs=${osx_architectures}" >> "$GITHUB_OUTPUT"
+          echo "suffix=${suffix}" >> "$GITHUB_OUTPUT"
+
+      - name: Compilar y empaquetar (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          OSX_ARCHITECTURES: ${{ steps.macos.outputs.archs }}
+          PACKAGE_SUFFIX: ${{ steps.macos.outputs.suffix }}
+        run: |
+          set -euo pipefail
+
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="${OSX_ARCHITECTURES}" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
+          cmake --build build
+          cmake --install build --prefix dist
+
+          # Los plugins de canal quedan en Contents/MacOS/plugins. macdeployqt
+          # debe procesarlos también para copiar sus frameworks Qt.
+          args=()
+          while IFS= read -r -d '' plugin; do
+            args+=("-executable=${plugin}")
+          done < <(
+            find "dist/QSpanishTV.app/Contents/MacOS/plugins" -type f \
+              \( -name '*.dylib' -o -name '*.so' \) -print0
+          )
+          macdeployqt "dist/QSpanishTV.app" "${args[@]}" -always-overwrite
+
+          # Firma ad-hoc: suficiente para distribuir el .dmg sin un certificado
+          # de Apple Developer.
+          codesign --force --deep --sign - "dist/QSpanishTV.app"
+
+          hdiutil create \
+            -volname "QSpanishTV" \
+            -srcfolder "dist/QSpanishTV.app" \
+            -ov -format UDZO \
+            "qspanishtv-${TAG}-${PACKAGE_SUFFIX}.dmg"
+
+      - name: Subir binario (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          gh release upload "$TAG" ./*.dmg --clobber

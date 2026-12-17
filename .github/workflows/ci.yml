@@ -1,0 +1,99 @@
+name: CI
+
+# Compila el proyecto en los tres sistemas objetivo cada vez que se crea o
+# actualiza una PR. main está protegida y exige que estos tres checks pasen
+# antes de poder fusionar (ver «Restrictions» de la protección de main).
+#
+# La versión de Qt de Windows es 6.10.3 por el mismo motivo que en
+# release-build.yml: el espejo de Qt no publica desde 6.11 los metadatos
+# estándar que aqtinstall espera en Windows.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Compilar (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v4
+
+      - name: Instalar Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.12.1"
+          modules: "qtmultimedia"
+          cache: true
+
+      - name: Dependencias
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build \
+            libgl1-mesa-dev \
+            libegl1 \
+            libxkbcommon-dev \
+            libxkbcommon-x11-0 \
+            libxcb-cursor0 \
+            libxcb-icccm4 \
+            libxcb-image0 \
+            libxcb-keysyms1 \
+            libxcb-render-util0 \
+            libxcb-shape0 \
+            libxcb-xinerama0 \
+            libpulse-dev \
+            libasound2-dev \
+            libva-dev
+
+      - name: Compilar
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+
+  windows:
+    name: Compilar (Windows)
+    runs-on: windows-2022
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v4
+
+      - name: Instalar Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.10.3"
+          modules: "qtmultimedia"
+          cache: true
+
+      - name: Compilar
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          cmake --build build --config Release
+
+  macos:
+    name: Compilar (macOS)
+    runs-on: macos-15
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v4
+
+      - name: Instalar Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.12.1"
+          modules: "qtmultimedia"
+          cache: true
+
+      - name: Compilar
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build

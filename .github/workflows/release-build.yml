@@ -30,10 +30,17 @@ jobs:
         include:
           - name: Linux (AppImage)
             os: ubuntu-24.04
+            qt_version: "6.12.1"
+          # El espejo de Qt para Windows no publica los metadatos estándar
+          # (qt6_XXXX/qt6_XXXX/Updates.xml) que aqtinstall espera desde 6.11;
+          # la versión más reciente instalable con aqt en Windows es 6.10.3.
+          # CMakeLists.txt exige Qt >= 6.10, así que se usa esa.
           - name: Windows (zip)
             os: windows-2022
+            qt_version: "6.10.3"
           - name: macOS (dmg)
             os: macos-15
+            qt_version: "6.12.1"
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -57,7 +64,7 @@ jobs:
       - name: Instalar Qt
         uses: jurplel/install-qt-action@v4
         with:
-          version: "6.12.1"
+          version: ${{ matrix.qt_version }}
           modules: "qtmultimedia"
           cache: true
 
@@ -82,7 +89,12 @@ jobs:
             libxcb-shape0 \
             libxcb-xinerama0 \
             libpulse-dev \
-            libasound2-dev
+            libasound2-dev \
+            libva-dev
+
+          # libva-dev es necesario para enlazar: libQt6Multimedia de la
+          # instalación de aqt depende de libva (VA-API) y sin él el enlace
+          # final de qspanishtv falla con «undefined reference to vaErrorStr».
 
       - name: Compilar y empaquetar (Linux)
         if: runner.os == 'Linux'

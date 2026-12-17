@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=QSpanishTV
+GenericName=Televisión española en directo
+Comment=Ve los canales de la televisión española desde sus emisiones web
+Exec=qspanishtv %U
+Icon=qspanishtv
+Terminal=false
+Categories=AudioVideo;Video;Player;TV;
+Keywords=TV;Televisión;Television;España;Spain;Directo;En directo;Antena 3;laSexta;Atresplayer;
+StartupNotify=true
+StartupWMClass=qspanishtv

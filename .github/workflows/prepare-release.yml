@@ -1,0 +1,120 @@
+name: Preparar release
+
+# Se lanza a mano desde Actions → «Preparar release» → Run workflow.
+# Calcula la versión AÑO.MES.PATCH, genera el changelog desde la última release
+# y abre (o actualiza) una PR con el cambio de versión. Al fusionarla,
+# publish-release.yml crea la release y lanza la compilación de binarios.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Calcular versión y abrir PR
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar el repositorio
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Calcular versión y changelog
+        id: release
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+        run: |
+          set -euo pipefail
+
+          git fetch --tags --force
+
+          # Última release publicada (los tags tienen el formato vAÑO.MES.PATCH).
+          latest_tag="$(
+            git tag --list 'v[0-9]*.[0-9]*.[0-9]*' \
+              --sort=-version:refname | head -n1 || true
+          )"
+
+          now_year="$(date -u +%y)"
+          now_month="$(date -u +%-m)"
+
+          if [[ -n "$latest_tag" ]]; then
+            previous="${latest_tag#v}"
+            IFS=. read -r prev_year prev_month prev_patch <<< "$previous"
+            if [[ "$prev_year" == "$now_year" && "$prev_month" == "$now_month" ]]; then
+              patch=$((10#$prev_patch + 1))
+            else
+              patch=0
+            fi
+          else
+            patch=0
+          fi
+
+          version="${now_year}.${now_month}.${patch}"
+          tag="v${version}"
+
+          if git rev-parse --verify --quiet "refs/tags/${tag}" >/dev/null; then
+            echo "::error::El tag ${tag} ya existe. No se puede preparar otra release con la misma versión."
+            exit 1
+          fi
+
+          if [[ -n "$latest_tag" ]]; then
+            range="${latest_tag}..HEAD"
+            echo "Cambios desde ${latest_tag}"
+          else
+            range="HEAD"
+            echo "Primera release: se incluye todo el historial"
+          fi
+
+          python3 .github/scripts/changelog.py "$range" > changelog.md
+
+          {
+            echo "## QSpanishTV ${version}"
+            echo
+            echo "Cambios incluidos en esta release desde la anterior."
+            echo
+            cat changelog.md
+            echo
+            echo "---"
+            echo
+            echo "_Al fusionar esta PR se creará la release \`${tag}\` y se compilarán automáticamente los binarios para Linux, Windows y macOS._"
+          } > pr-body.md
+
+          # La versión es la única fuente de verdad: CMake la lee de VERSION y
+          # PKGBUILD se actualiza para que el paquete de Arch coincida.
+          printf '%s\n' "$version" > VERSION
+          sed -i -E "s/^pkgver=.*/pkgver=${version}/" PKGBUILD
+          sed -i -E "s/^pkgrel=.*/pkgrel=1/" PKGBUILD
+
+          {
+            echo "version=${version}"
+            echo "tag=${tag}"
+            echo "previous=${latest_tag}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Versión calculada: ${version}"
+
+      - name: Mostrar resumen
+        run: cat pr-body.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Crear o actualizar la PR de release
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          base: main
+          branch: release/${{ steps.release.outputs.tag }}
+          delete-branch: true
+          title: "chore(release): ${{ steps.release.outputs.tag }}"
+          commit-message: "chore(release): ${{ steps.release.outputs.tag }}"
+          body-path: pr-body.md
+          add-paths: |
+            VERSION
+            PKGBUILD

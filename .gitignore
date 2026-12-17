@@ -1,0 +1,17 @@
+# Directorios de build
+cmake-build-*/
+build/
+
+# IDE (CLion, Qt Creator, VS Code)
+.idea/
+*.user
+.vscode/
+
+# Logs
+*.log
+
+# Salida de makepkg (PKGBUILD)
+pkg/
+
+# Sistema operativo
+.DS_Store
